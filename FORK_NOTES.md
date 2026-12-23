@@ -84,6 +84,11 @@ Copy-Item syntaxes\* "$dst\syntaxes\" -Recurse -Force
 
 `.github/workflows/upstream-watch.yml` runs every Monday (and on demand): when upstream `main` has
 commits this fork lacks, it opens (or updates) an issue listing them, and closes it once caught up.
+It needs two repo settings on the fork (both already set on `1dwz/vscode-autohotkey2-lsp`):
+Issues enabled (`gh repo edit --enable-issues`), and Actions workflow permissions set to write
+(`gh api -X PUT repos/<owner>/<repo>/actions/permissions/workflow -F default_workflow_permissions=write`).
+The issue step calls REST (`gh api`) rather than `gh issue create` — the Actions token is denied the
+GraphQL `createIssue` mutation on this fork with "Resource not accessible by integration".
 
 ## Verifying without an editor
 
