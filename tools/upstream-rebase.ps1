@@ -50,7 +50,9 @@ if ($LASTEXITCODE -ne 0) {
     Write-Host 'rebase 停在冲突处：'
     Write-Host '  1) 解决冲突后：git add <文件> && git rebase --continue（或 git rebase --skip 跳过某个提交）'
     Write-Host "  2) 想放弃并回到原样：git rebase --abort && git reset --hard $backup"
-    Write-Host '说明：rerere 已开启，同一个冲突第二次出现会自动套用上次的解法'
+    if ((git config --get rerere.enabled) -eq 'true') {
+        Write-Host '说明：rerere 已开启，同一个冲突第二次出现会自动套用上次的解法'
+    }
     exit 1
 }
 Write-Host "rebase 完成：$ahead 个补丁提交现在位于 $Remote/$UpstreamBranch 之上"
