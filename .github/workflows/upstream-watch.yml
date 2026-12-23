@@ -1,0 +1,64 @@
+name: Upstream watch
+
+# 每周检查一次 thqby/vscode-autohotkey2-lsp 的上游 main 是否超出本 fork 的 main，
+# 有就开（或更新）一个 issue，告诉你该跑 tools/upstream-rebase.ps1 了；追平后自动关掉。
+on:
+  schedule:
+    - cron: '17 3 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Compare with upstream
+        id: cmp
+        run: |
+          git remote add upstream https://github.com/thqby/vscode-autohotkey2-lsp.git
+          git fetch --no-tags upstream main
+          if git merge-base --is-ancestor upstream/main HEAD; then
+            echo "behind=no" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "behind=yes" >> "$GITHUB_OUTPUT"
+          git rev-list --reverse HEAD..upstream/main > "$RUNNER_TEMP/new.txt"
+          echo "count=$(wc -l < "$RUNNER_TEMP/new.txt")" >> "$GITHUB_OUTPUT"
+          {
+            echo "上游 thqby/vscode-autohotkey2-lsp 的 main 自本 fork 的基线以来多了 $(wc -l < "$RUNNER_TEMP/new.txt") 个提交："
+            echo
+            echo '```'
+            while read -r sha; do git log -1 --format='%h %s' "$sha"; done < "$RUNNER_TEMP/new.txt"
+            echo '```'
+            echo
+            echo '本地跟进（仓库根目录）：`pwsh -File tools/upstream-rebase.ps1`（加 `-Push` 推回 origin）。'
+            echo '做之前先看 `npm ci` 是否需要重跑。'
+          } > "$RUNNER_TEMP/body.md"
+
+      - name: Open, update, or close the issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TITLE="上游 vscode-autohotkey2-lsp 有新提交"
+          existing=$(gh issue list --state open --search "in:title \"$TITLE\"" --json number --jq '.[0].number // empty')
+          if [ "${{ steps.cmp.outputs.behind }}" = "no" ]; then
+            echo "up to date"
+            if [ -n "$existing" ]; then
+              gh issue close "$existing" --comment "已追平上游 main，关闭。"
+            fi
+            exit 0
+          fi
+          body=$(cat "$RUNNER_TEMP/body.md")
+          if [ -n "$existing" ]; then
+            gh issue edit "$existing" --body "$body"
+            gh issue comment "$existing" --body "上游又有新提交（${{ steps.cmp.outputs.count }} 个未追平）。"
+          else
+            gh issue create --title "$TITLE" --body "$body"
+          fi

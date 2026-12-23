@@ -49,6 +49,42 @@ Copy-Item syntaxes\* "$dst\syntaxes\" -Force -Recurse
 Winc runs `node --max-semi-space-size=1 <install>\server\dist\server.js --stdio`
 (see `crates/winc-editor/src/tools/shell/lsp/autohotkey.rs` in the Winc fork).
 
+## Following upstream
+
+Remotes (once per clone):
+
+```powershell
+git remote add upstream https://github.com/thqby/vscode-autohotkey2-lsp.git
+git config rerere.enabled true
+git config rerere.autoupdate true
+git config rebase.autoStash true
+git config fetch.prune true
+```
+
+`main` in this fork *is* the patched branch (upstream + the three commits above), so a rebase is:
+
+```powershell
+pwsh -File tools/upstream-rebase.ps1          # fetch upstream, rebase, rebuild + run test-inference/verify.js
+pwsh -File tools/upstream-rebase.ps1 -Push    # also force-with-lease push back to origin main
+```
+
+On conflict the script stops and prints the `git add` / `git rebase --continue` steps; `rerere` replays
+resolutions for repeated conflicts, and it tags a `backup/main-<timestamp>` branch before rewriting
+(`git reset --hard backup/main-...` to go back). A failed `test-inference/verify.js` after the rebase
+blocks the push on purpose: upstream may have changed the inference this fork patches.
+
+After the pushed fork is updated, rebuild and redeploy the server into Winc:
+
+```powershell
+node esbuild.mjs
+$dst = "$env:APPDATA\winc\lsp\vscode-autohotkey2-lsp"
+Copy-Item server\dist\server.js, server\dist\ahkProvider.ahk "$dst\server\dist\" -Force
+Copy-Item syntaxes\* "$dst\syntaxes\" -Recurse -Force
+```
+
+`.github/workflows/upstream-watch.yml` runs every Monday (and on demand): when upstream `main` has
+commits this fork lacks, it opens (or updates) an issue listing them, and closes it once caught up.
+
 ## Verifying without an editor
 
 ```powershell
