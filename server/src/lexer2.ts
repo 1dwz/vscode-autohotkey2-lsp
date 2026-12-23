@@ -439,6 +439,7 @@ export function decltypeInvoke(lex: Lexer, syms: Set<AhkSymbol> | AhkSymbol[], n
 				tps.add(UNSET);
 				break;
 			case SymbolKind.Class:
+				that = cls;
 				if (call && name === 'call') {
 					switch (cls.is_builtin && cls.prototype && cls.full) {
 						case 'Class':
@@ -826,6 +827,14 @@ function literal2Sym(tp: string | AhkSymbol) {
 	return `${is_typeof ? 'typeof ' : ''}${tp}`;
 }
 
+/**
+ * 注解只写了泛化的 `Object` / `Any` 时（如 `@returns {Object}`）：没给出具体字段，不足以描述返回的
+ * 对象。调用处改为用函数体推断出的类型，否则 `return { stdout: ... }` 的字段全丢。
+ */
+function is_generic_annotation(annotations: (string | AhkSymbol)[]) {
+	return annotations.every(tp => typeof tp === 'string' ? /^(object|any)$/i.test(tp.trim()) : tp === ANY || /^(object|any)$/i.test(tp.name || ''));
+}
+
 export function decltypeReturns(sym: AhkSymbol, lex: Lexer, _this?: ClassNode, bc_mode = true): AhkSymbol[] {
 	let types: Set<AhkSymbol> | undefined, ct = sym.cached_types;
 	switch (ct) {
@@ -843,7 +852,8 @@ export function decltypeReturns(sym: AhkSymbol, lex: Lexer, _this?: ClassNode, b
 		case undefined: {
 			resolveFuncType(sym as FuncNode, lex);
 			const annotations = sym.type_annotations;
-			if (!annotations) break;
+			if (!annotations || sym.returns && is_generic_annotation(annotations))
+				break;
 			types = new Set;
 			for (const tp of annotations)
 				types.add(literal2Sym(tp) as unknown as AhkSymbol);
@@ -901,7 +911,9 @@ export function decltypeReturns(sym: AhkSymbol, lex: Lexer, _this?: ClassNode, b
 }
 
 export function generateTypeAnnotation(sym: AhkSymbol, lex?: Lexer, _this?: ClassNode) {
-	return joinTypes((sym.type_annotations || decltypeReturns(sym, getLexer(sym.uri) ?? lex, _this)));
+	const annotations = sym.type_annotations;
+	return joinTypes((annotations && !(sym.returns && is_generic_annotation(annotations)) ?
+		annotations : decltypeReturns(sym, getLexer(sym.uri) ?? lex, _this)));
 }
 
 export function joinTypes(tps?: Array<string | AhkSymbol> | false) {
