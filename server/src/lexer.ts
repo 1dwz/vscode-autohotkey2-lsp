@@ -4030,6 +4030,19 @@ export class Lexer implements Module {
 				_this.texts[text.toUpperCase()] = text;
 			}
 
+			/**
+			 * 类字段的声明只给了初始值（如 `result := ""`）时，方法里的 `this.result := ...` 赋值
+			 * 也要算进它的类型；否则 `r := s.Wait()` 只能看到初始值那个字符串。带类型注解、
+			 * 访问器或方法的成员不合并。
+			 */
+			function merge_assigned_type(cur: AhkSymbol, assigned: AhkSymbol) {
+				const src = assigned.returns, dst = cur as Variable, prop = cur as Property;
+				if (!src || dst.type_annotations || dst.kind !== SymbolKind.Property || prop.get || prop.set || prop.call)
+					return;
+				dst.returns = dst.returns ? [...dst.returns, ...src] : src.slice();
+				dst.cached_types = undefined;
+			}
+
 			function adddeclaration(node: FuncNode | ClassNode) {
 				const _diags = _this.diagnostics;
 				let t: Variable, lpv = false, pars: Record<string, Variable> = {};
@@ -4087,8 +4100,16 @@ export class Lexer implements Module {
 							_diags.push({ message: diagnostic.dupdeclaration(), range: it.selectionRange });
 					});
 					children.push(...__init, ...cls.cache ?? [], ...cls.prototype!.cache ?? []);
-					cls.cache?.forEach(it => sdec[it.name.toUpperCase()] ??= it);
-					cls.prototype!.cache?.forEach(it => dec[it.name.toUpperCase()] ??= it);
+					cls.cache?.forEach(it => {
+						const k = it.name.toUpperCase(), cur = sdec[k];
+						if (cur) merge_assigned_type(cur, it);
+						else sdec[k] = it;
+					});
+					cls.prototype!.cache?.forEach(it => {
+						const k = it.name.toUpperCase(), cur = dec[k];
+						if (cur) merge_assigned_type(cur, it);
+						else dec[k] = it;
+					});
 					delete cls.cache;
 					delete cls.prototype!.cache;
 				} else {
