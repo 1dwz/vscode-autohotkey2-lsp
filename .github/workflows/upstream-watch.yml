@@ -2,6 +2,7 @@ name: Upstream watch
 
 # 每周检查一次 thqby/vscode-autohotkey2-lsp 的上游 main 是否超出本 fork 的 main，
 # 有就开（或更新）一个 issue，告诉你该跑 tools/upstream-rebase.ps1 了；追平后自动关掉。
+# 前提：fork 仓库开了 Settings → Features → Issues，且 Actions 的 workflow 权限不是只读。
 on:
   schedule:
     - cron: '17 3 * * 1'
@@ -46,19 +47,32 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          # 用 REST 而不是 `gh issue create`：后者走 GraphQL，Actions token 在这类 fork 上会被
+          # 拒成 "Resource not accessible by integration (createIssue)"。
+          REPO="${{ github.repository }}"
           TITLE="上游 vscode-autohotkey2-lsp 有新提交"
-          existing=$(gh issue list --state open --search "in:title \"$TITLE\"" --json number --jq '.[0].number // empty')
+          num=$(gh api -X GET search/issues -f "q=repo:$REPO is:issue is:open in:title \"$TITLE\"" \
+                  --jq ".items[] | select(.title == \"$TITLE\") | .number" | head -n1 || true)
+
           if [ "${{ steps.cmp.outputs.behind }}" = "no" ]; then
             echo "up to date"
-            if [ -n "$existing" ]; then
-              gh issue close "$existing" --comment "已追平上游 main，关闭。"
+            if [ -n "$num" ]; then
+              gh api -X POST "repos/$REPO/issues/$num/comments" -f body="已追平上游 main，关闭。" > /dev/null
+              gh api -X PATCH "repos/$REPO/issues/$num" -f state=closed > /dev/null
             fi
             exit 0
           fi
+
           body=$(cat "$RUNNER_TEMP/body.md")
-          if [ -n "$existing" ]; then
-            gh issue edit "$existing" --body "$body"
-            gh issue comment "$existing" --body "上游又有新提交（${{ steps.cmp.outputs.count }} 个未追平）。"
+          {
+            echo "## 上游有新提交（${{ steps.cmp.outputs.count }} 个未追平）"
+            echo
+            echo "$body"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          if [ -n "$num" ]; then
+            gh api -X PATCH "repos/$REPO/issues/$num" -f body="$body" > /dev/null &&
+            gh api -X POST "repos/$REPO/issues/$num/comments" -f body="上游又有新提交（${{ steps.cmp.outputs.count }} 个未追平）。" > /dev/null
           else
-            gh issue create --title "$TITLE" --body "$body"
+            gh api -X POST "repos/$REPO/issues" -f title="$TITLE" -f body="$body" > /dev/null
           fi
