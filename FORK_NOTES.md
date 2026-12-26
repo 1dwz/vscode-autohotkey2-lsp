@@ -94,9 +94,39 @@ GraphQL `createIssue` mutation on this fork with "Resource not accessible by int
 
 ```powershell
 node esbuild.mjs
-node test-inference/verify.js          # this fork: all 17 pass; upstream v3.1.3: 12 fail
+node test-inference/verify.js          # this fork: all 19 pass; upstream v3.1.3: 12 fail
 ```
 
 `test-inference/inspect.js <server.js> <file.ahk> '<json requests>'` starts the server on stdio,
 opens a file and runs hover/completion/definition requests addressed by marker text instead of
-line/column numbers.
+line/column numbers. It also requests `textDocument/semanticTokens/full` — the symbol-based
+checks (`getSymbolInfo`) only run on that path, so without it most diagnostics are never computed.
+Diagnostics are collected per file URI (earlier the last `publishDiagnostics` won).
+
+## Instance member diagnostics
+
+`r.Body` used to be silently accepted when the response object has no `Body`. The built-in
+`ClassNonDynamicMemberCheck` only walked static member access (`Foo.Bar`) through
+`resolvePropSemanticType`; instance receivers never got there.
+
+`symbolProvider.ts` now has `checkInstanceMember()`, run next to `resolveUndefinedProp()`:
+
+- walks every `name` token after a `.`, resolves the receiver with the same
+  `getContext` + `decltypeExpr` path hover/definition use, and reports
+  `This value of type 'X' has no property named 'Y'` (or `... no method named ...` for a call) at
+  severity Error when no receiver type has the member — the wording is AHK's own runtime error.
+- reports only when **every** receiver type is a closed class instance: `SymbolKind.Class`,
+  not built-in, not the class itself (static member access already had a check), `full` non-empty
+  (so object literals are skipped), `checkmember` not false, no `__Get`/`__Call`/`__Set`/`__Delete`,
+  and every base resolves. Anything ambiguous (ANY/UNSET, unions, modules, unknown bases) is silent.
+- skips `obj.x := value` / `??=`, and remembers such names so a later read is not reported
+  (AHK allows adding properties to an instance by assignment — verified with the interpreter).
+- skips optional chaining (`?` before or after the dot).
+- `test-inference/member_bad.ahk` pins the four expected diagnostics (missing property, missing
+  method, static member warning, `r.NoSuchBody` on `http.ahk`'s `HttpResponse`);
+  `test-inference/member_ok.ahk` pins the false-positive cases (`__Get`, unions, `this`/`super`,
+  inheritance, built-ins, properties created by assignment).
+
+The old completion fixtures (`test19.ahk`'s `h1.st`, `test18.ahk`'s `C.I(o)`) intentionally use
+bogus member names, so `verify.js` only asserts completion items for those cases; the two
+`member_*.ahk` files are what pin the diagnostics.

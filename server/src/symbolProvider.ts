@@ -5,7 +5,7 @@ import {
 	SUPER, SemanticToken, SemanticTokenModifiers, SemanticTokenTypes, SymbolKind, THIS, Token, TokenType, UNSET, URI, UnsetKind, VARREF, VOID, Variable, ZERO_RANGE,
 	ahkVars, ahkVersion, ahkWinapi, alpha_3, checkDupError, configCache, decltypeExpr, decltypeReturns, diagnostic, enumFiles, findClass, getAllModules,
 	getClassBase, getClassConstructor, getClassMember, getClassMembers, getImplicitImports, getLexer, collectImportedModules, getParamCount, getWorkspaceFile, hint, inactiveVars,
-	includedCache, invokeCheck, isContinuousLine, lexers, openFile, resolveVarAlias, sym_related_msg, sym_type, utils, warn, workspaceFolders, transformSignature,
+	includedCache, invokeCheck, isContinuousLine, lexers, openFile, resolveVarAlias, sym_related_msg, sym_type, typeNaming, utils, warn, workspaceFolders, transformSignature,
 } from './common';
 
 export function symbolProvider(params: DocumentSymbolParams, token?: CancellationToken): SymbolInformation[] {
@@ -125,6 +125,7 @@ export function getSymbolInfo(lex: Lexer, mod?: Module, result_?: AhkSymbol[],
 		if (lex.actived) {
 			checksamename(lex, mod);
 			resolveUndefinedProp();
+			checkInstanceMember();
 			if (lex === mod)
 				return () => lex.sendDiagnostics(false, true);
 		}
@@ -576,6 +577,83 @@ export function getSymbolInfo(lex: Lexer, mod?: Module, result_?: AhkSymbol[],
 			if (cls.undefined?.[tk.content.toUpperCase()])
 				lex.addDiagnostic(diagnostic.maybehavenotmember(cls.name, tk.content), tk.offset, tk.length, { severity: 2 });
 		}
+	}
+
+	// 实例成员检查：`obj.name` / `obj.name()` 的对象类型确定时，名字不在类的成员表里就是运行期错误
+	// —— AHK v2 对非动态对象会报 `This value of type "X" has no property named "Y"`。
+	// 谁能报：接收者类型全部是**闭合**的类实例（非内建、非类本身（那是静态成员，已有
+	// maybehavenotmember）、未定义 __Get/__Call/__Set、基类链可解析、未标记 checkmember=false）。
+	// 不报：动态对象、联合类型里有一种说不清、前面有 `?` 可选链、以及 `obj.x := ...`（会新建属性）。
+	function checkInstanceMember() {
+		if (!ClassNonDynamicMemberCheck) return;
+		const assigned = new Map<ClassNode, Set<string>>(), reads: Token[] = [];
+		for (const tk of Object.values(tokens)) {
+			if (tk.ignore || tk.type !== TokenType.Identifier) continue;
+			const pt = tk.previous_token;
+			if (!pt || pt.type !== TokenType.Dot && !(pt.type === TokenType.Unknown && pt.content === '.'))
+				continue;
+			// `obj?.x` / `obj.x?` 容忍缺失
+			const nt = tokens[tk.next_token_offset];
+			if (nt && (nt.content[0] === '?' || nt.ignore && nt.content === '?'))
+				continue;
+			const bt = pt.previous_token;
+			if (bt && bt.ignore && bt.content === '?')
+				continue;
+			// `obj.x := v` 是合法的新建属性（AHK 实跑确认）—— 记下来，后续读它就不算错
+			if (nt && ASSIGN_TYPE.includes(nt.content)) {
+				for (const tp of receiverTypes(tk) ?? [])
+					if (isClosedClass(tp)) {
+						let set = assigned.get(tp as ClassNode);
+						if (!set) assigned.set(tp as ClassNode, set = new Set);
+						set.add(tk.content.toUpperCase());
+					}
+				continue;
+			}
+			reads.push(tk);
+		}
+		for (const tk of reads) {
+			const ctx = lex.getContext(document.positionAt(tk.offset));
+			if (ctx.kind !== SymbolKind.Property && ctx.kind !== SymbolKind.Method || ctx.word !== tk.content)
+				continue;
+			const ismethod = ctx.kind === SymbolKind.Method, tps = decltypeExpr(lex, ctx.token, ctx.range.end);
+			let found = false, closed = tps.length > 0, name = '';
+			for (const tp of tps) {
+				if (getClassMember(lex, tp, tk.content, ismethod) || assigned.get(tp as ClassNode)?.has(tk.content.toUpperCase())) {
+					found = true;
+					break;
+				}
+				if (!isClosedClass(tp)) { closed = false; break; }
+				name = typeNaming(tp);
+			}
+			if (found || !closed) continue;
+			lex.addDiagnostic(diagnostic.hasnomember(name, ismethod ? 'method' : 'property', tk.content),
+				tk.offset, tk.length, { severity: DiagnosticSeverity.Error });
+		}
+	}
+
+	function receiverTypes(tk: Token) {
+		const ctx = lex.getContext(document.positionAt(tk.offset));
+		if (ctx.kind !== SymbolKind.Property && ctx.kind !== SymbolKind.Method || ctx.word !== tk.content)
+			return;
+		return decltypeExpr(lex, ctx.token, ctx.range.end);
+	}
+
+	function isClosedClass(tp: AhkSymbol) {
+		const cls = tp as ClassNode;
+		if (tp.kind !== SymbolKind.Class || tp.is_builtin || cls.prototype || !cls.property || !cls.full)
+			return false;
+		if ((cls.checkmember ?? lex.checkmember) === false) return false;
+		for (const n of ['__get', '__call', '__set', '__delete'])
+			if (getClassMember(lex, cls, n, null)) return false;
+		const seen = [cls];
+		let base = cls;
+		while (base.extends) {
+			const b = getClassBase(base, lex) as ClassNode | undefined;
+			if (!b || !b.property) return false;
+			if (seen.includes(b)) break;
+			seen.push(base = b);
+		}
+		return true;
 	}
 
 	function checkParamInfo(lex: Lexer, node: FuncNode, info: CallSite, that?: ClassNode, is_constructor?: boolean) {

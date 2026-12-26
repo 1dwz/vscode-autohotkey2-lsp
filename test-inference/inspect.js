@@ -13,6 +13,7 @@ const child = spawn(process.execPath, [...nodeFlags, server, '--stdio'], { stdio
 let buf = Buffer.alloc(0);
 let seq = 1;
 const pending = new Map();
+const diagsByUri = new Map();
 let diags = [];
 child.stderr.on('data', d => process.stderr.write('[server stderr] ' + d));
 child.stdout.on('data', d => {
@@ -28,7 +29,7 @@ child.stdout.on('data', d => {
     buf = buf.slice(i + 4 + len);
     let msg;
     try { msg = JSON.parse(body.toString()); } catch { continue; }
-    if (msg.method === 'textDocument/publishDiagnostics') { diags = msg.params.diagnostics || []; continue; }
+    if (msg.method === 'textDocument/publishDiagnostics') { diagsByUri.set(String(msg.params.uri).toLowerCase(), msg.params.diagnostics || []); continue; }
     if (msg.id && pending.has(msg.id)) { pending.get(msg.id)(msg); pending.delete(msg.id); }
   }
 });
@@ -58,6 +59,13 @@ const flat = v => Array.isArray(v) ? v : (v && v.items) || [];
   send({ jsonrpc: '2.0', method: 'initialized', params: {} });
   send({ jsonrpc: '2.0', method: 'textDocument/didOpen', params: { textDocument: { uri, languageId: 'ahk2', version: 1, text } } });
   await new Promise(r => setTimeout(r, 4000));
+  // 编辑器会在打开文档后请求语义 token；symbolProvider.getSymbolInfo 就在那条路径上跑（
+  // 也是符号类诊断产生的地方）。不请求的话很多诊断永远不会被计算。
+  if (!process.env.NO_SEMANTIC) {
+    await req('textDocument/semanticTokens/full', { textDocument: { uri } });
+    await new Promise(r => setTimeout(r, 1500));
+  }
+  diags = diagsByUri.get(uri.toLowerCase()) || [];
   console.log('=== DIAGNOSTICS (' + diags.length + ') ===');
   for (const d of diags) console.log('  L' + (d.range.start.line + 1) + ':' + (d.range.start.character + 1) + ' sev=' + d.severity + ' ' + d.message);
   for (const e of extra) {

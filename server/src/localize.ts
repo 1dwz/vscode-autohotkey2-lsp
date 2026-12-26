@@ -51,6 +51,7 @@ export const diagnostic = {
 	invalidsymbolname: localize('diagnostic.invalidsymbolname', 'Invalid symbol naming \'{0}\''),
 	invalidsuper: localize('diagnostic.invalidsuper', '\'super\' is valid only inside a class'),
 	invalidscope: localize('diagnostic.invalidscope', '\'{0}\' cannot be used in functions/classes'),
+	hasnomember: localize('diagnostic.hasnomember', 'This value of type \'{0}\' has no {1} named \'{2}\''),
 	maybehavenotmember: localize('diagnostic.maybehavenotmember', 'Class \'{0}\' might not have member \'{1}\''),
 	maybev1: localize('diagnostic.maybev1', 'This appears be a v1 script, continue parsing?'),
 	missing: localize('diagnostic.missing', 'Missing \'{0}\''),
